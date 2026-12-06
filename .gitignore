@@ -2,6 +2,8 @@ build/
 out/
 data_fes/
 data_p3p/
+__pycache__/
+*.pyc
 *.o
 *.d
 .DS_Store
