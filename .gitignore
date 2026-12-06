@@ -1,5 +1,7 @@
 build/
 out/
+data_fes/
+data_p3p/
 *.o
 *.d
 .DS_Store
