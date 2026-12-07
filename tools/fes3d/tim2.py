@@ -241,12 +241,182 @@ def decode_tim2_rgba(img: Tim2Image) -> bytes:
     raise ValueError(f"Unsupported TIM2 image_type: {it}")
 
 
+def downsample_rgba_half(rgba: bytes, width: int, height: int) -> Tuple[bytes, int, int]:
+    """Box-filter 2x2 downsample RGBA8888 by half (minimum 1x1)."""
+    w2 = max(1, width // 2)
+    h2 = max(1, height // 2)
+    if w2 == width and h2 == height:
+        return rgba, width, height
+    out = bytearray(w2 * h2 * 4)
+    sx = width // w2
+    sy = height // h2
+    cnt = sx * sy
+    for y in range(h2):
+        for x in range(w2):
+            r = g = b = a = 0
+            for dy in range(sy):
+                row_off = (y * sy + dy) * width
+                for dx in range(sx):
+                    off = (row_off + x * sx + dx) * 4
+                    r += rgba[off]
+                    g += rgba[off + 1]
+                    b += rgba[off + 2]
+                    a += rgba[off + 3]
+            dst = (y * w2 + x) * 4
+            out[dst] = r // cnt
+            out[dst + 1] = g // cnt
+            out[dst + 2] = b // cnt
+            out[dst + 3] = a // cnt
+    return bytes(out), w2, h2
+
+
+def _median_cut_16(pixels: List[Tuple[int, int, int, int]]) -> List[Tuple[int, int, int, int]]:
+    """Quantize RGBA pixels into <=16 palette colors via weighted Median Cut."""
+    counts: dict[Tuple[int, int, int, int], int] = {}
+    for p in pixels:
+        counts[p] = counts.get(p, 0) + 1
+    if len(counts) <= 16:
+        pal = list(counts.keys())
+        while len(pal) < 16:
+            pal.append((0, 0, 0, 0))
+        return pal
+
+    buckets: List[List[Tuple[Tuple[int, int, int, int], int]]] = [list(counts.items())]
+    while len(buckets) < 16:
+        # Pick bucket with largest weighted channel range (only buckets with >=2 distinct colors)
+        best_idx = -1
+        best_score = -1
+        best_ch = 0
+        for bi, b in enumerate(buckets):
+            if len(b) < 2:
+                continue
+            max_rng = -1
+            max_ch = 0
+            for ch in range(4):
+                vals = [c[ch] for c, _ in b]
+                rng = max(vals) - min(vals)
+                if rng > max_rng:
+                    max_rng = rng
+                    max_ch = ch
+            tot_w = sum(w for _, w in b)
+            score = max_rng * (1 if tot_w == 0 else (max_rng + (tot_w >> 4)))
+            if max_rng > 0 and score > best_score:
+                best_score = score
+                best_idx = bi
+                best_ch = max_ch
+        if best_idx < 0:
+            break
+        b = sorted(buckets.pop(best_idx), key=lambda item: item[0][best_ch])
+        tot = sum(w for _, w in b)
+        acc = 0
+        split = 1
+        for i, (_, w) in enumerate(b):
+            acc += w
+            if acc * 2 >= tot and i + 1 < len(b):
+                split = i + 1
+                break
+        buckets.append(b[:split])
+        buckets.append(b[split:])
+
+    pal: List[Tuple[int, int, int, int]] = []
+    for b in buckets:
+        tot = sum(w for _, w in b)
+        if tot == 0:
+            pal.append(b[0][0])
+        else:
+            r = sum(c[0] * w for c, w in b) // tot
+            g = sum(c[1] * w for c, w in b) // tot
+            bl = sum(c[2] * w for c, w in b) // tot
+            a = sum(c[3] * w for c, w in b) // tot
+            pal.append((r, g, bl, a))
+    while len(pal) < 16:
+        pal.append((0, 0, 0, 0))
+    return pal[:16]
+
+
+def build_tim2_4bit_from_rgba(
+    width: int,
+    height: int,
+    rgba: bytes,
+    halve_from: int = 64,
+    max_dim: int = 64,
+    min_dim: int = 32,
+) -> bytes:
+    """Downsample (matching P3P's 32x32/64x64 sizes) and encode as 4-bit indexed TIM2."""
+    w, h, buf = width, height, rgba
+    if w >= halve_from and h >= halve_from and min(w, h) > min_dim:
+        buf, w, h = downsample_rgba_half(buf, w, h)
+    while max(w, h) > max_dim and min(w, h) >= min_dim * 2:
+        buf, w, h = downsample_rgba_half(buf, w, h)
+    # Clamp single dimension if asymmetric (e.g. 256x64 -> 128x32 -> max 64)
+    while max(w, h) > max_dim and w > min_dim and h > min_dim:
+        buf, w, h = downsample_rgba_half(buf, w, h)
+
+    n_pix = w * h
+    pixels = [(buf[i * 4], buf[i * 4 + 1], buf[i * 4 + 2], buf[i * 4 + 3]) for i in range(n_pix)]
+    pal = _median_cut_16(pixels)
+
+    cache: dict[Tuple[int, int, int, int], int] = {}
+    indices = bytearray(n_pix)
+    for i, p in enumerate(pixels):
+        idx = cache.get(p)
+        if idx is None:
+            pr, pg, pb, pa = p
+            best_i = 0
+            best_d = 1 << 30
+            for ci, (cr, cg, cb, ca) in enumerate(pal):
+                d = (pr - cr) ** 2 + (pg - cg) ** 2 + (pb - cb) ** 2 + ((pa - ca) * 2) ** 2
+                if d < best_d:
+                    best_d = d
+                    best_i = ci
+                    if d == 0:
+                        break
+            cache[p] = best_i
+            idx = best_i
+        indices[i] = idx
+
+    packed = bytearray((n_pix + 1) // 2)
+    for i in range(0, n_pix - 1, 2):
+        packed[i >> 1] = (indices[i] & 0x0F) | ((indices[i + 1] & 0x0F) << 4)
+    if n_pix & 1:
+        packed[-1] = indices[-1] & 0x0F
+
+    clut_bytes = bytearray(16 * 4)
+    for i, (r, g, b, a) in enumerate(pal):
+        clut_bytes[i * 4 : i * 4 + 4] = bytes((r, g, b, a))
+
+    img = Tim2Image(
+        width=w,
+        height=h,
+        image_type=4,
+        clut_type=0x03,
+        clut_colors=16,
+        mipmaps=1,
+        pict_format=0,
+        gs_tex0=0,
+        gs_tex1=0,
+        gs_regs=0,
+        gs_tex_clut=0,
+        image_data=bytes(packed),
+        clut_data=bytes(clut_bytes),
+        version=3,
+        alignment=0,
+    )
+    return write_tim2(img)
+
+
 def _selftest() -> None:
     rgba = bytes([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 128])
     blob = build_tim2_rgba32(2, 2, rgba)
     parsed = parse_tim2(blob)
     assert write_tim2(parsed) == blob
     assert decode_tim2_rgba(parsed) == rgba
+
+    # Test 4-bit quantizer on 64x64 synthetic gradient
+    grad_flat = bytes(c for y in range(64) for x in range(64) for c in (x * 4, y * 4, (x + y) * 2 & 0xFF, 255))
+    tm4 = build_tim2_4bit_from_rgba(64, 64, grad_flat, halve_from=64, max_dim=64, min_dim=32)
+    p4 = parse_tim2(tm4)
+    assert p4.width == 32 and p4.height == 32 and p4.image_type == 4 and len(tm4) == 640
     print("tim2.py selftest: OK")
 
 

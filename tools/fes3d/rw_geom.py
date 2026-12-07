@@ -38,6 +38,13 @@ class SubMesh:
 
 
 @dataclass
+class SubMeshStrips:
+    material_index: int
+    strips: List[List[int]]  # each strip has >=4 indices, even-parity start
+    triangles: List[Tuple[int, int, int]]  # leftover single triangles
+
+
+@dataclass
 class DecodedGeometry:
     positions: List[Tuple[float, float, float]]
     normals: List[Tuple[float, float, float]]
@@ -45,6 +52,7 @@ class DecodedGeometry:
     colors: List[Tuple[int, int, int, int]]  # RGBA8888
     submeshes: List[SubMesh]
     materials: List[RwMaterial]
+    strip_submeshes: List[SubMeshStrips] = field(default_factory=list)
 
 
 def decode_rw_geometry(geom: RwGeometry) -> DecodedGeometry:
@@ -114,6 +122,7 @@ def decode_rw_geometry(geom: RwGeometry) -> DecodedGeometry:
 
     # Prefer BinMeshPLG (0x50E) for exact material split & winding
     submeshes: List[SubMesh] = []
+    strip_submeshes: List[SubMeshStrips] = []
     if geom.binmesh_chunk is not None and len(geom.binmesh_chunk.data) >= 12:
         bdata = geom.binmesh_chunk.data
         bm_flags, num_splits, _total_indices = struct.unpack_from("<III", bdata, 0)
@@ -127,26 +136,49 @@ def decode_rw_geometry(geom: RwGeometry) -> DecodedGeometry:
             indices = struct.unpack_from(f"<{idx_count}I", bdata, boff)
             boff += idx_count * 4
             tris: List[Tuple[int, int, int]] = []
+            runs: List[List[int]] = []
+            leftover: List[Tuple[int, int, int]] = []
             if is_strip:
+                cur_run: Optional[List[int]] = None
                 for k in range(idx_count - 2):
                     a, b, c = indices[k], indices[k + 1], indices[k + 2]
                     if a == b or b == c or a == c:
+                        if cur_run is not None:
+                            if len(cur_run) == 3:
+                                leftover.append((cur_run[0], cur_run[1], cur_run[2]))
+                            else:
+                                runs.append(cur_run)
+                            cur_run = None
                         continue
-                    if k & 1:
-                        tris.append((a, c, b))
+                    tri = (a, c, b) if (k & 1) else (a, b, c)
+                    tris.append(tri)
+                    if cur_run is None:
+                        if k & 1:
+                            # Odd parity start: emit first triangle into leftover so the rest starts at even parity
+                            leftover.append((a, c, b))
+                        else:
+                            cur_run = [a, b, c]
                     else:
-                        tris.append((a, b, c))
+                        cur_run.append(c)
+                if cur_run is not None:
+                    if len(cur_run) == 3:
+                        leftover.append((cur_run[0], cur_run[1], cur_run[2]))
+                    else:
+                        runs.append(cur_run)
             else:
                 for k in range(0, idx_count - 2, 3):
                     a, b, c = indices[k], indices[k + 1], indices[k + 2]
                     if a == b or b == c or a == c:
                         continue
                     tris.append((a, b, c))
+                    leftover.append((a, b, c))
             if tris:
                 submeshes.append(SubMesh(material_index=mat_idx, triangles=tris))
+                strip_submeshes.append(SubMeshStrips(material_index=mat_idx, strips=runs, triangles=leftover))
     else:
         for mat_id, tris in sorted(struct_tris_by_mat.items()):
             submeshes.append(SubMesh(material_index=mat_id, triangles=tris))
+            strip_submeshes.append(SubMeshStrips(material_index=mat_id, strips=[], triangles=tris))
 
     return DecodedGeometry(
         positions=positions,
@@ -155,6 +187,7 @@ def decode_rw_geometry(geom: RwGeometry) -> DecodedGeometry:
         colors=colors,
         submeshes=submeshes,
         materials=geom.materials,
+        strip_submeshes=strip_submeshes,
     )
 
 
