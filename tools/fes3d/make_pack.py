@@ -6,12 +6,13 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
+from bf_remap import remap_bf_comms
 from env_cmr import convert_cmr_to_v2, convert_env_v4_to_v8
 from pac import read_pac, write_pac
 from rws2gmo import build_collision_gmo, build_visual_gmo, convert_rmd_to_gmo
@@ -23,6 +24,7 @@ def convert_field_pack(
     out_dir: str,
     p3p_template_pac: Optional[str] = None,
     strip_npc: bool = False,
+    comm_map: Optional[Dict[int, int]] = None,
 ) -> Tuple[str, str]:
     """Convert FES FNNN_NNN.PAC/.FPC into P3P fNNN_NNN.pac/.fpc."""
     env_tpl = cmr_tpl = None
@@ -47,6 +49,8 @@ def convert_field_pack(
             pac_out.append((name, convert_env_v4_to_v8(data, env_tpl)))
         elif up.endswith(".CMR"):
             pac_out.append((name, convert_cmr_to_v2(data, cmr_tpl)))
+        elif up.endswith(".BF") and comm_map is not None:
+            pac_out.append((name, remap_bf_comms(data, comm_map)))
         else:
             pac_out.append((name, data))
 
@@ -71,6 +75,8 @@ def convert_field_pack(
             gmo = convert_rmd_to_gmo(data, stem)
             if gmo:
                 obj_entries.append((f"{stem}.GMO", gmo))
+        elif low.endswith(".epl"):
+            obj_entries.append((name, data))
 
     # P3P order: f*.GMO first, then h*.GMO, then objects
     fpc_out = vis_entries + col_entries + obj_entries

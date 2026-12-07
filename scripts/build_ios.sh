@@ -55,6 +55,7 @@ python3 "$UP/tools/cwcheat_patches.py" "$UP/p3p/p3p-patches/ULUS10512.ini" "$UP/
 # list reader takes only "<address> <value> <width>" triples, so no comments).
 grep '^0x' "$ROOT/patches/fmv_unhardcode.txt" >> "$BUILD/gen/patches.txt"
 grep '^0x' "$ROOT/patches/music.txt" >> "$BUILD/gen/patches.txt"
+grep '^0x' "$ROOT/patches/fes3d_dorm_f007.txt" >> "$BUILD/gen/patches.txt"
 "$BUILD/psp_recomp" "$ELF" --auto "$GEN" 0x08804000 16384 "$BUILD/gen/patches.txt" --no-transfer-records | tail -8
 python3 "$UP/tools/verify_aot_layout.py" "$GEN" 237 16384
 
@@ -64,7 +65,7 @@ FFMPEG="${P3P_FFMPEG_PREFIX:-$BUILD/ffmpeg-ios}"
 
 # The AOT archive only changes with the EBOOT, the upstream revision and the
 # compiler flags: reuse it when all three are the same.
-KEY="$(cat "$ELF" "$ROOT/scripts/gen_make.py" "$ROOT/upstream.ref" "$ROOT/patches/fmv_unhardcode.txt" "$ROOT/patches/music.txt" | shasum -a 256 | cut -c1-16)"
+KEY="$(cat "$ELF" "$ROOT/scripts/gen_make.py" "$ROOT/upstream.ref" "$ROOT/patches/fmv_unhardcode.txt" "$ROOT/patches/music.txt" "$ROOT/patches/fes3d_dorm_f007.txt" | shasum -a 256 | cut -c1-16)"
 ARCHIVE="$CACHE/libp3p_aot-$KEY.a"
 IOS="$BUILD/ios"
 if [ -f "$ARCHIVE" ]; then
@@ -94,7 +95,7 @@ printf 'APPL????' > "$APP/PkgInfo"
 {
     echo "build    : $BUILD_ID"
     echo "upstream : $UPSTREAM_REF"
-    echo "patches  : cwcheat_patches + fmv_unhardcode + music (no fes3d)"
+    echo "patches  : cwcheat_patches + fmv_unhardcode + music + fes3d_dorm_f007"
     echo "date     : $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     xcodebuild -version 2>/dev/null | tr '\n' ' '; echo
     echo "ipa      : $(stat -f %z "$OUT/P3P-unsigned.ipa" 2>/dev/null || stat -c %s "$OUT/P3P-unsigned.ipa") bytes"
