@@ -54,6 +54,8 @@ def write_pac(entries: List[Tuple[str, bytes]]) -> bytes:
         pad = _align_up(len(out), ALIGN) - len(out)
         if pad:
             out.extend(b"\x00" * pad)
+    # P3P's PAC/FPC reader (0x08AA2038) terminates on a 256-byte zero header entry
+    out.extend(b"\x00" * HEADER_LEN)
     return bytes(out)
 
 
