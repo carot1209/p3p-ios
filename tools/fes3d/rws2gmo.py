@@ -408,7 +408,7 @@ def build_collision_gmo(rws_bytes: bytes, model_name: str, clump_index: int = 0)
     for a in cl.atomics:
         dg = dgeoms[a.geometry_index]
         wm = wmats[a.frame_index] if a.frame_index < len(wmats) else ident
-        wpts = [(-p[0], p[1], -p[2]) for p in (transform_point(wm, p) for p in dg.positions)]
+        wpts = [(p[0], -p[1], -p[2]) for p in (transform_point(wm, p) for p in dg.positions)]
         for sm in dg.submeshes:
             for i0, i1, i2 in sm.triangles:
                 p0, p1, p2 = wpts[i0], wpts[i1], wpts[i2]
@@ -451,7 +451,7 @@ def build_collision_gmo(rws_bytes: bytes, model_name: str, clump_index: int = 0)
         f"{model_name}_coli_Bone",
         [
             _make_half(GMO_TRANSLATE, struct.pack("<3f", 0.0, 0.0, 0.0)),
-            _make_half(GMO_ROTATE_ZYX, struct.pack("<3f", 0.0, 0.0, 0.0)),
+            _make_half(GMO_ROTATE_ZYX, struct.pack("<3f", 0.0, 0.0, math.pi)),
             _make_half(GMO_SCALE, struct.pack("<3f", 1.0, 1.0, 1.0)),
         ],
     )
@@ -524,6 +524,10 @@ def _selftest() -> None:
     col = build_collision_gmo(cl, "test_col", clump_index=0)
     hdr2, cs2 = parse_gmo(col)
     assert write_gmo(hdr2, cs2) == col
+    # Collision GMO must store raw (+x, -y, -z) with Bone 0 RotateZ(pi) (for 0x088FD858 RotX(pi))
+    col_mdl = cs2[0].find_children(GMO_MODEL)[0]
+    col_rot = col_mdl.find_children(GMO_BONE)[0].find_child(GMO_ROTATE_ZYX)
+    assert abs(struct.unpack_from("<3f", col_rot.data, 0)[2] - math.pi) < 1e-4
     print("rws2gmo.py selftest: OK")
 
 
